@@ -226,7 +226,22 @@ async function loadProgress(profile, player) {
   if (!state.progress.routes) state.progress.routes = {};
   if (!state.progress.rules) state.progress.rules = defaultProgress().rules;
   state.progressCtx = { profile, player: Number(player) };
+
+  // Les badges sont lus dans la sauvegarde (.sav) : c'est la source fiable
+  // pour savoir quelle arène est la prochaine.
+  const save = saveByKey(profile, Number(player));
+  const auto = saveBadgeCount(save);
+  if (auto !== null && Number(state.progress.badges) !== auto) {
+    state.progress.badges = auto;
+    saveProgress();
+  }
   return state.progress;
+}
+
+function saveBadgeCount(save) {
+  if (!save) return null;
+  const n = Number(save.badges);
+  return Number.isFinite(n) ? Math.max(0, Math.min(8, n)) : null;
 }
 
 function setRunSync(text, cls) {
@@ -326,7 +341,7 @@ function renderRun() {
     <button class="chip ${x.profile === save.profile && x.player === save.player ? 'active' : ''}"
       data-run-profile="${esc(x.profile)}" data-run-player="${x.player}">
       ${esc(x.trainerName || x.label)}
-      <small>J${x.player} · ${x.partyCount + x.boxCount} Pokémon</small>
+      <small>J${x.player} · ${x.partyCount + x.boxCount} Pokémon${saveBadgeCount(x) !== null ? ' · 🏅 ' + saveBadgeCount(x) + '/8' : ''}</small>
     </button>`).join('');
 
   box.innerHTML = `
@@ -337,8 +352,16 @@ function renderRun() {
     <div class="pill">Captures : <b>${caught}/${totalRoutes}</b></div>
     <div class="pill">Équipe : <b>${alive}/${(save.party || []).length}</b></div>`;
 
-  let nextHtml = '<div class="badge-track">';
-  for (let i = 0; i <= 8; i++) nextHtml += `<button data-badge="${i}" class="${i === p.badges ? 'active' : ''}">${i}</button>`;
+  const autoBadges = saveBadgeCount(save);
+  let nextHtml = autoBadges !== null
+    ? `<div class="badge-read">🏅 Badges lus dans la sauvegarde : <b>${autoBadges}/8</b> — prochaine arène calculée automatiquement.</div>`
+    : '';
+  nextHtml += '<div class="badge-track">';
+  for (let i = 0; i <= 8; i++) {
+    nextHtml += autoBadges !== null
+      ? `<span class="badge-dot ${i === p.badges ? 'active' : ''}">${i}</span>`
+      : `<button data-badge="${i}" class="${i === p.badges ? 'active' : ''}">${i}</button>`;
+  }
   nextHtml += '</div>';
   if (next) {
     const warnings = (save.party || []).filter(m => Number(m.level) > Number(next.levelCap || 999));
@@ -658,7 +681,7 @@ function renderBoxes() {
     <button class="chip ${x.profile === s.profile && x.player === s.player ? 'active' : ''}"
       data-save-profile="${esc(x.profile)}" data-save-player="${x.player}">
       ${esc(x.trainerName || x.label)}
-      <small>J${x.player} · ${x.partyCount + x.boxCount} Pokémon</small>
+      <small>J${x.player} · ${x.partyCount + x.boxCount} Pokémon${saveBadgeCount(x) !== null ? ' · 🏅 ' + saveBadgeCount(x) + '/8' : ''}</small>
     </button>`).join('');
   players.querySelectorAll('[data-save-profile]').forEach(b => b.addEventListener('click', () => {
     const profile = b.dataset.saveProfile;
@@ -892,7 +915,7 @@ function renderGate() {
           <div class="meta">
             <div class="name">${esc(s.trainerName || s.label)} <span class="badge green">Sauvegarde</span></div>
             <div class="sprite-row">${(s.party || []).map(m => sprite(m.species, 'sm')).join('')}</div>
-            <div class="sub">${s.partyCount} en équipe · ${s.boxCount} en boîte${deadCountFor(s.profile, s.player) ? ' · ☠ ' + deadCountFor(s.profile, s.player) : ''} · ${esc(saveDate(s.updatedAt))}</div>
+            <div class="sub">${s.partyCount} en équipe · ${s.boxCount} en boîte${saveBadgeCount(s) !== null ? ' · 🏅 ' + saveBadgeCount(s) + '/8' : ''}${deadCountFor(s.profile, s.player) ? ' · ☠ ' + deadCountFor(s.profile, s.player) : ''} · ${esc(saveDate(s.updatedAt))}</div>
           </div>
           ${selected ? '<span class="badge">Dernier</span>' : ''}
         </button>`;
@@ -978,7 +1001,7 @@ async function chooseSave(profile, player) {
   state.saveRefreshTimer = setInterval(refreshSaveTeam, 30000);
   updateWhoButton();
   setView('team');
-  updateSyncLine('Sauvegarde du ' + saveDate(s.updatedAt) + ' · ' + s.partyCount + ' Pokémon', 'ok');
+  updateSyncLine('Sauvegarde du ' + saveDate(s.updatedAt) + ' · ' + s.partyCount + ' Pokémon' + (saveBadgeCount(s) !== null ? ' · ' + saveBadgeCount(s) + '/8 badges' : ''), 'ok');
 }
 
 async function refreshSaveTeam() {
@@ -1174,6 +1197,7 @@ function renderTrainerProgress() {
   const gyms = (state.guide && state.guide.gyms) || [];
   if (!gyms.length) { box.innerHTML = ''; return; }
   const badges = Math.max(0, Math.min(8, Number(state.progress && state.progress.badges) || 0));
+  const badgeSource = saveBadgeCount(selectedSave()) !== null ? ' (sauvegarde)' : '';
   const elite = state.guide && state.guide.eliteFour;
   const nextGym = badges < 8 ? gyms[badges] : null;
   const nextName = nextGym ? `${nextGym.name} · ${nextGym.location}` : 'Ligue Pokémon';
@@ -1199,7 +1223,7 @@ function renderTrainerProgress() {
   box.innerHTML = `<details class="prog-box" ${state.progOpen ? 'open' : ''}>
     <summary>
       <span class="prog-sum-main"><b>Progression des arènes</b>
-        <small>${badges}/8 badges · Prochain : ${esc(nextName)}${nextCap ? ' · Cap ' + nextCap : ''}</small>
+        <small>${badges}/8 badges${badgeSource} · Prochain : ${esc(nextName)}${nextCap ? ' · Cap ' + nextCap : ''}</small>
       </span>
       <span class="badge ${badges >= 8 ? 'gold' : 'green'}">${badges}/8</span>
     </summary>

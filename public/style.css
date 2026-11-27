@@ -582,12 +582,21 @@ main { padding: 12px 12px 8px; }
 .run-search:focus { border-color: var(--accent); }
 
 .badge-track { display: flex; gap: 5px; flex-wrap: wrap; margin: 8px 0 12px; }
+.badge-read { font-size: 12px; color: var(--muted); margin: 6px 0 0; }
+.badge-read b { color: var(--text); }
 .badge-track button {
   width: 32px; height: 32px; border-radius: 9px;
   border: 1px solid var(--line); background: var(--card);
   color: var(--muted); font-weight: 800; font-size: 12px;
 }
 .badge-track button.active { background: var(--accent); color: #04121a; border-color: var(--accent); }
+.badge-track .badge-dot {
+  width: 32px; height: 32px; border-radius: 9px;
+  display: grid; place-items: center;
+  border: 1px solid var(--line); background: var(--card);
+  color: var(--muted); font-weight: 800; font-size: 12px;
+}
+.badge-track .badge-dot.active { background: var(--accent); color: #04121a; border-color: var(--accent); }
 
 .gym-card { border-left: 3px solid var(--accent); }
 .gym-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
