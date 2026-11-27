@@ -55,6 +55,8 @@ const state = {
   saveTimer: null,
   pollTimer: null,
   selectedTrainer: null,
+  matchupTeam: null,
+  progOpen: false,
   filter: 'boss',
   search: '',
   view: 'trainers',
@@ -122,8 +124,8 @@ function selectedSave() {
   return saveByKey(state.saveTab.profile, state.saveTab.player) || state.saves[0] || null;
 }
 
-function saveToClientTeam(save) {
-  return (save.party || []).map(m => ({
+function saveMonToClient(m) {
+  return {
     species: m.species,
     level: m.level,
     nature: m.nature,
@@ -141,7 +143,11 @@ function saveToClientTeam(save) {
     shiny: !!m.shiny,
     fromSave: true,
     source: m.source,
-  }));
+  };
+}
+
+function saveToClientTeam(save) {
+  return (save.party || []).map(saveMonToClient);
 }
 
 function saveDate(iso) {
@@ -182,6 +188,7 @@ async function setDead(key, dead) {
   } catch (e) { return; }
   if (state.view === 'boxes') renderBoxes();
   else if (state.view === 'team') renderTeam();
+  else if (state.view === 'matchup') renderMatchup();
 }
 
 function bindDeadToggles(root) {
@@ -960,6 +967,7 @@ async function chooseSave(profile, player) {
   state.gameSlot = null;
   state.player = null;
   state.team = saveToClientTeam(s);
+  state.matchupTeam = null;
   localStorage.setItem(WHO_KEY, 'save:' + s.profile + ':' + s.player);
   localStorage.setItem(SAVE_TAB_KEY, s.profile + ':' + s.player);
   $('#playerGate').classList.add('hidden');
@@ -983,6 +991,7 @@ async function refreshSaveTeam() {
   const next = saveToClientTeam(s);
   if (teamSignature(next) !== teamSignature(state.team)) {
     state.team = next;
+    state.matchupTeam = null;
     if (state.view === 'team' || state.view === 'boxes') {
       renderTeam();
       renderBoxes();
@@ -1087,6 +1096,7 @@ function setView(name) {
   $$('.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + name));
   $$('.bottom-nav button').forEach(b => b.classList.toggle('active', b.dataset.view === name));
   if (name === 'team') renderTeam();
+  if (name === 'trainers') renderTrainers();
   if (name === 'boxes') renderBoxes();
   if (name === 'run') renderRun();
   if (name === 'matchup') renderMatchup();
@@ -1131,6 +1141,89 @@ function categoryLabel(t) {
   return t.class || 'Dresseur';
 }
 
+function trainerGym(t) {
+  const gyms = (state.guide && state.guide.gyms) || [];
+  return gyms.find(g => g.trainerId === t.id) || null;
+}
+
+function trainerReward(t) {
+  const g = trainerGym(t);
+  return {
+    money: t.reward && /^\$/.test(t.reward) ? '💰 ' + t.reward : (t.reward || ''),
+    badge: g ? '🏅 Badge ' + g.badge : '',
+    gym: g,
+  };
+}
+
+function bossSequence() {
+  return state.trainers
+    .filter(t => t.boss)
+    .slice()
+    .sort((a, b) => (a.order || 0) - (b.order || 0));
+}
+
+function previousBoss(t) {
+  const seq = bossSequence();
+  const idx = seq.findIndex(x => x.id === t.id);
+  return idx > 0 ? seq[idx - 1] : null;
+}
+
+function renderTrainerProgress() {
+  const box = $('#trainerProgress');
+  if (!box) return;
+  const gyms = (state.guide && state.guide.gyms) || [];
+  if (!gyms.length) { box.innerHTML = ''; return; }
+  const badges = Math.max(0, Math.min(8, Number(state.progress && state.progress.badges) || 0));
+  const elite = state.guide && state.guide.eliteFour;
+  const nextGym = badges < 8 ? gyms[badges] : null;
+  const nextName = nextGym ? `${nextGym.name} · ${nextGym.location}` : 'Ligue Pokémon';
+  const nextCap = nextGym ? nextGym.levelCap : (elite && elite.levelCap);
+  const firstLeague = state.trainers.find(t => /^Sidney$/.test(t.name)) || null;
+
+  const row = (gym, i, info) => {
+    const t = state.trainers.find(x => x.id === gym.trainerId);
+    const done = i < badges;
+    const next = i === badges;
+    const cap = `Cap ${gym.levelCap}`;
+    const money = t && t.reward ? ' · ' + t.reward : '';
+    return `<button class="prog-row ${done ? 'done' : ''} ${next ? 'next' : ''}" data-prog-id="${esc(t ? t.id : '')}">
+      <span class="prog-step">${done ? '✓' : gym.order}</span>
+      <span class="prog-main">
+        <span class="prog-title">${esc(gym.name)}${next ? ' <span class="badge green">Prochain</span>' : ''}</span>
+        <span class="prog-sub">${esc(gym.location)} · 🏅 ${esc(gym.badge)}${esc(money)}</span>
+      </span>
+      <span class="prog-cap">${esc(cap)}</span>
+    </button>`;
+  };
+
+  box.innerHTML = `<details class="prog-box" ${state.progOpen ? 'open' : ''}>
+    <summary>
+      <span class="prog-sum-main"><b>Progression des arènes</b>
+        <small>${badges}/8 badges · Prochain : ${esc(nextName)}${nextCap ? ' · Cap ' + nextCap : ''}</small>
+      </span>
+      <span class="badge ${badges >= 8 ? 'gold' : 'green'}">${badges}/8</span>
+    </summary>
+    <div class="prog-list">
+      ${gyms.map((g, i) => row(g, i)).join('')}
+      <button class="prog-row ${badges >= 8 ? 'next' : ''}" data-prog-id="${esc(firstLeague ? firstLeague.id : '')}">
+        <span class="prog-step">🏆</span>
+        <span class="prog-main">
+          <span class="prog-title">Ligue Pokémon${badges >= 8 ? ' <span class="badge green">Prochain</span>' : ''}</span>
+          <span class="prog-sub">${esc(elite && elite.name ? elite.name : 'Conseil 4 + Champion')} · Cap ${esc(elite && elite.levelCap ? elite.levelCap : 58)}</span>
+        </span>
+        <span class="prog-cap">${badges >= 8 ? 'à faire' : 'après 8'}</span>
+      </button>
+    </div>
+    <p class="hint" style="margin:8px 2px 2px">Ordre du guide. Les récompenses viennent des données du jeu (argent + badge).</p>
+  </details>`;
+  box.querySelectorAll('[data-prog-id]').forEach(b => {
+    if (!b.dataset.progId) return;
+    b.addEventListener('click', () => openTrainer(b.dataset.progId));
+  });
+  const details = box.querySelector('details.prog-box');
+  if (details) details.addEventListener('toggle', () => { state.progOpen = details.open; });
+}
+
 function renderTrainers() {
   const list = $('#trainerList');
   const q = state.search.toLowerCase();
@@ -1141,21 +1234,22 @@ function renderTrainers() {
     if (!q) return true;
     return (t.name + ' ' + t.class + ' ' + t.location).toLowerCase().includes(q);
   });
-  items = items.sort((a, b) => {
-    const ia = BOSS_ORDER.indexOf(a.name), ib = BOSS_ORDER.indexOf(b.name);
-    if (ia >= 0 || ib >= 0) return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
-    return a.name.localeCompare(b.name);
-  });
+  items = items.sort((a, b) => (a.order || 0) - (b.order || 0));
+  renderTrainerProgress();
   if (!items.length) { list.innerHTML = '<div class="empty">Aucun dresseur trouvé.</div>'; return; }
-  list.innerHTML = items.map(t => `
+  list.innerHTML = items.map(t => {
+    const rw = trainerReward(t);
+    const sub = [t.location || t.class || '', t.teamCount + ' Pokémon', rw.money, rw.badge].filter(Boolean).join(' · ');
+    return `
     <button class="card trainer-card" data-id="${esc(t.id)}">
       <div class="avatar">${esc((t.name || '?').slice(0, 2).toUpperCase())}</div>
       <div class="meta">
-        <div class="name">${esc(t.name)}</div>
-        <div class="sub">${esc(t.location || t.class || '')} · ${t.teamCount} Pokémon</div>
+        <div class="name"><span class="ord" title="Ordre dans le jeu">#${t.order || '?'}</span> ${esc(t.name)}</div>
+        <div class="sub">${esc(sub)}</div>
       </div>
       <span class="badge ${category(t) === 'league' ? 'gold' : category(t) === 'gym' ? 'green' : ''}">${esc(categoryLabel(t))}</span>
-    </button>`).join('');
+    </button>`;
+  }).join('');
   list.querySelectorAll('[data-id]').forEach(btn => {
     btn.addEventListener('click', () => openTrainer(btn.dataset.id));
   });
@@ -1165,10 +1259,29 @@ async function openTrainer(id) {
   try {
     const t = await json('/api/trainer/' + encodeURIComponent(id));
     state.selectedTrainer = t;
+    const rw = trainerReward(t);
+    const prev = previousBoss(t);
+    const cat = category(t);
+    const whenText = rw.gym
+      ? `Arène ${rw.gym.order}/8 · level cap ${rw.gym.levelCap}`
+      : cat === 'league'
+        ? `Ligue Pokémon${state.guide && state.guide.eliteFour ? ' · cap ' + state.guide.eliteFour.levelCap : ''}`
+        : (t.boss ? 'Boss scénario' : 'Dresseur');
     $('#trainerDetail').innerHTML = `
       <div class="detail-head">
         <h2>${esc(t.name)}</h2>
         <p>${esc(t.class || '')}${t.location ? ' · ' + esc(t.location) : ''}</p>
+        <div class="detail-meta">
+          <span class="badge">Rencontre #${t.order || '?'}</span>
+          <span class="badge ${cat === 'league' ? 'gold' : cat === 'gym' ? 'green' : ''}">${esc(whenText)}</span>
+          ${rw.money ? `<span class="badge gold">${esc(rw.money)}</span>` : ''}
+          ${rw.badge ? `<span class="badge green">${esc(rw.badge)}</span>` : ''}
+        </div>
+        <p class="hint" style="margin:8px 0 0">
+          ${prev ? `Se bat après <b>${esc(prev.name)}</b> (${esc(prev.location || '')}).` : 'Premier boss de la progression.'}
+          Ordre dans le jeu : n°${t.order || '?'}.
+          ${rw.gym ? ` Récompense : ${esc(rw.badge)} + ${esc(rw.money || 'argent')}.` : (t.reward ? ` Récompense : ${esc(t.reward)}.` : '')}
+        </p>
       </div>
       <button class="primary" id="analyseBtn" style="width:100%;margin-bottom:12px">Comparer avec mon équipe</button>
       <div class="list">
@@ -1335,6 +1448,183 @@ function openEditor(index) {
   });
 }
 
+// ---- Composition de test : equipe + boites vivantes (Nuzlocke) ----
+function monLabel(m) {
+  if (!m) return '';
+  return m.nickname && m.nickname !== m.species ? m.nickname : m.species;
+}
+
+function matchupContextSave() {
+  if (state.source !== 'save' || !state.saveSlot) return null;
+  return saveByKey(state.saveSlot.profile, state.saveSlot.player);
+}
+
+function matchupPool() {
+  const pool = [];
+  const seen = new Set();
+  const push = (m, origin, idx) => {
+    const key = origin + '|' + m.species + '|' + (m.nickname || '') + '|' + m.level + '|' + idx;
+    if (seen.has(key)) return;
+    seen.add(key);
+    pool.push({ ...m, uid: key, boxed: origin === 'box' });
+  };
+  state.team.slice(0, 6).forEach((m, i) => push(m, 'team', i));
+  const save = matchupContextSave();
+  if (save) {
+    const ctx = { profile: save.profile, player: save.player };
+    (save.boxes || []).forEach((m, i) => {
+      if (isDead(ctx, m)) return;
+      push(saveMonToClient(m), 'box', i);
+    });
+  }
+  return pool;
+}
+
+function matchupDeadBoxCount() {
+  const save = matchupContextSave();
+  if (!save) return 0;
+  const ctx = { profile: save.profile, player: save.player };
+  return (save.boxes || []).filter(m => isDead(ctx, m)).length;
+}
+
+function activeMatchupTeam() {
+  if (Array.isArray(state.matchupTeam) && state.matchupTeam.length) return state.matchupTeam.slice(0, 6);
+  return state.team.slice(0, 6);
+}
+
+function matchupTeamPayload(p, levelOverride) {
+  return {
+    species: p.species,
+    level: levelOverride || p.level,
+    nature: p.nature,
+    evs: p.evs || EV_PRESETS[p.evPreset] || EV_PRESETS['0'],
+    ivs: p.ivs || undefined,
+    ability: p.ability,
+    item: p.item,
+    moves: (p.moves || []).filter(Boolean),
+  };
+}
+
+function matchupTestLevel() {
+  const el = $('#matchupLevel');
+  const n = Number(el && el.value);
+  return Number.isFinite(n) && n > 0 ? Math.min(100, Math.max(1, Math.round(n))) : 0;
+}
+
+function renderMatchupTeam() {
+  const box = $('#matchupTeam');
+  if (!box) return;
+  const team = activeMatchupTeam();
+  const pool = matchupPool();
+  const boxCount = pool.filter(m => m.boxed).length;
+  const deadBoxes = matchupDeadBoxCount();
+  box.innerHTML = Array.from({ length: 6 }, (_, i) => {
+    const m = team[i];
+    if (!m) {
+      return `<button class="mu-slot empty" data-mu-pick="${i}" aria-label="Ajouter un Pokémon">
+        <span class="mu-plus">+</span><span class="mu-sub">Ajouter</span></button>`;
+    }
+    return `<button class="mu-slot ${m.boxed ? 'from-box' : ''}" data-mu-pick="${i}" aria-label="Changer ${esc(monLabel(m))}">
+      <span class="mu-top">${sprite(m.species, 'sm')}<span class="mu-name">${esc(monLabel(m))}</span></span>
+      <span class="mu-sub">Nv. ${esc(m.level)} · ${m.boxed ? 'boîte' : 'équipe'}</span>
+      ${typeBadges((m.types || []).slice(0, 2))}
+    </button>`;
+  }).join('');
+  box.querySelectorAll('[data-mu-pick]').forEach(b => b.addEventListener('click', () => openMatchupPicker(Number(b.dataset.muPick))));
+  const hint = $('#matchupPoolHint');
+  if (hint) {
+    hint.textContent = `${pool.length} Pokémon disponibles · ${boxCount} en boîte` +
+      (deadBoxes ? ` · ${deadBoxes} mort${deadBoxes > 1 ? 's' : ''} exclu${deadBoxes > 1 ? 's' : ''} (Nuzlocke)` : '') +
+      ' · touche un emplacement pour changer.';
+  }
+}
+
+function openMatchupPicker(index) {
+  const pool = matchupPool();
+  const team = activeMatchupTeam();
+  const current = team[index] || null;
+  openModal('Changer le Pokémon', `
+    <p class="hint" style="margin-top:0">Emplacement ${index + 1}${current ? ' · ' + esc(monLabel(current)) : ''}. Équipe et boîtes vivantes (les morts Nuzlocke sont exclus).</p>
+    <div class="field"><input id="muSearch" placeholder="Rechercher…" autocomplete="off"></div>
+    ${current ? '<button class="chip" id="muRemove" style="margin-bottom:10px">Vider cet emplacement</button>' : ''}
+    <div id="muResults" class="mu-results"></div>`);
+  const draw = () => {
+    const input = $('#muSearch');
+    const q = (input && input.value || '').toLowerCase().trim();
+    const results = $('#muResults');
+    const items = pool.filter(m => {
+      if (!q) return true;
+      return (m.species + ' ' + monLabel(m) + ' ' + (m.types || []).join(' ')).toLowerCase().includes(q);
+    });
+    if (!items.length) { results.innerHTML = '<div class="empty">Aucun Pokémon.</div>'; return; }
+    results.innerHTML = items.map(m => `
+      <button class="mu-item ${m.boxed ? 'from-box' : ''}" data-mu-uid="${esc(m.uid)}">
+        ${sprite(m.species, 'sm')}
+        <span class="mu-item-main">
+          <span class="mu-name">${esc(monLabel(m))}</span>
+          <span class="mu-sub">${esc(m.species)} · Nv. ${esc(m.level)} · ${m.boxed ? 'Boîte' : 'Équipe'}</span>
+          ${typeBadges((m.types || []).slice(0, 2))}
+        </span>
+      </button>`).join('');
+    results.querySelectorAll('[data-mu-uid]').forEach(b => b.addEventListener('click', () => {
+      const picked = pool.find(x => x.uid === b.dataset.muUid);
+      if (!picked) return;
+      const next = activeMatchupTeam().slice();
+      const existing = next.findIndex(x => x.uid === picked.uid);
+      if (existing >= 0 && existing !== index) {
+        const tmp = next[index];
+        next[index] = next[existing];
+        next[existing] = tmp;
+      } else {
+        next[index] = picked;
+      }
+      state.matchupTeam = next.filter(Boolean).slice(0, 6);
+      closeModal();
+      renderMatchup();
+    }));
+  };
+  const search = $('#muSearch');
+  if (search) search.addEventListener('input', draw);
+  draw();
+  setTimeout(() => { const el = $('#muSearch'); if (el) el.focus(); }, 80);
+  const remove = $('#muRemove');
+  if (remove) remove.addEventListener('click', () => {
+    const next = activeMatchupTeam().slice();
+    next.splice(index, 1);
+    state.matchupTeam = next.slice(0, 6);
+    closeModal();
+    renderMatchup();
+  });
+}
+
+async function optimizeMatchupTeam() {
+  const sel = $('#trainerSelect');
+  const id = (state.selectedTrainer && state.selectedTrainer.id) || (sel && sel.value);
+  if (!id) return;
+  const pool = matchupPool();
+  const summary = $('#matchupSummary');
+  const grid = $('#matchupGrid');
+  if (!pool.length) return;
+  summary.innerHTML = `<div class="pill">Optimisation sur ${pool.length} Pokémon…</div>`;
+  grid.innerHTML = '';
+  try {
+    const testLevel = matchupTestLevel();
+    const auto = $('#autoLevel') ? $('#autoLevel').checked : true;
+    const bodyPool = pool.map(m => matchupTeamPayload(m, testLevel));
+    const level = auto ? Math.max(...bodyPool.map(p => Number(p.level) || 50)) : null;
+    const data = await json('/api/matchup/best', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ trainerId: id, pool: bodyPool, trainerLevel: level }),
+    });
+    const picked = (data.picks || []).map(i => pool[i]).filter(Boolean);
+    if (!picked.length) throw new Error('aucune équipe trouvée');
+    state.matchupTeam = picked;
+    renderMatchup();
+  } catch (e) {
+    summary.innerHTML = '<div class="pill" style="color:var(--red)">Erreur optimisation : ' + esc(e.message) + '</div>';
+  }
+}
+
 function renderMatchup() {
   const sel = $('#trainerSelect');
   if (!sel) return;
@@ -1347,11 +1637,19 @@ function renderMatchup() {
     sel.innerHTML = bosses.map(t => `<option value="${esc(t.id)}">${esc(t.name)}${t.location ? ' — ' + esc(t.location) : ''}</option>`).join('');
     if (state.selectedTrainer) sel.value = state.selectedTrainer.id;
   }
+  if (state.selectedTrainer) {
+    const has = [...sel.options].some(o => o.value === state.selectedTrainer.id);
+    if (!has) {
+      sel.insertAdjacentHTML('afterbegin', `<option value="${esc(state.selectedTrainer.id)}">${esc(state.selectedTrainer.name)}${state.selectedTrainer.location ? ' — ' + esc(state.selectedTrainer.location) : ''}</option>`);
+    }
+    sel.value = state.selectedTrainer.id;
+  }
   if (!state.team.length) {
     $('#matchupSummary').innerHTML = '<div class="empty">Ajoute d’abord des Pokémon dans l’onglet Équipe.</div>';
     $('#matchupGrid').innerHTML = '';
     return;
   }
+  renderMatchupTeam();
   runMatchup();
 }
 
@@ -1361,19 +1659,17 @@ async function runMatchup() {
   if (!id) return;
   const summary = $('#matchupSummary');
   const grid = $('#matchupGrid');
+  const team = activeMatchupTeam();
+  if (!team.length) {
+    summary.innerHTML = '<div class="empty">Composition vide : ajoute un Pokémon dans les emplacements de test.</div>';
+    grid.innerHTML = '';
+    return;
+  }
   summary.innerHTML = '<div class="pill">Calcul…</div>';
   grid.innerHTML = '';
   try {
-    const myTeam = state.team.map(p => ({
-      species: p.species,
-      level: p.level,
-      nature: p.nature,
-      evs: p.evs || EV_PRESETS[p.evPreset] || EV_PRESETS['0'],
-      ivs: p.ivs || undefined,
-      ability: p.ability,
-      item: p.item,
-      moves: (p.moves || []).filter(Boolean),
-    }));
+    const testLevel = matchupTestLevel();
+    const myTeam = team.map(p => matchupTeamPayload(p, testLevel));
     const auto = $('#autoLevel') ? $('#autoLevel').checked : true;
     const trainerLevel = auto ? Math.max(...myTeam.map(p => Number(p.level) || 50)) : null;
     const data = await json('/api/matchup', {
@@ -1680,6 +1976,16 @@ async function init() {
     runMatchup();
   });
   $('#autoLevel').addEventListener('change', () => runMatchup());
+  const muReset = $('#matchupReset');
+  if (muReset) muReset.addEventListener('click', () => {
+    state.matchupTeam = null;
+    runMatchup();
+    renderMatchupTeam();
+  });
+  const muBest = $('#matchupBest');
+  if (muBest) muBest.addEventListener('click', optimizeMatchupTeam);
+  const muLevel = $('#matchupLevel');
+  if (muLevel) muLevel.addEventListener('input', () => runMatchup());
   $$('.bottom-nav button').forEach(b => b.addEventListener('click', () => setView(b.dataset.view)));
 
   try { state.players = await json('/api/players'); } catch (e) { state.players = []; }

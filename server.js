@@ -18,6 +18,7 @@ const SYNC_TOKEN = process.env.SYNC_TOKEN || '';
 const gen = Generations.get(9);
 const trainers = JSON.parse(fs.readFileSync(path.join(__dirname, 'data', 'trainers.json'), 'utf8'));
 const trainerById = new Map(trainers.map(t => [t.id, t]));
+const trainerOrder = new Map(trainers.map((t, i) => [t.id, i + 1]));
 
 // Table des types d'attaques : generee une seule fois par build-move-types.js.
 const MOVE_TYPES_FILE = path.join(__dirname, 'data', 'move-types.json');
@@ -228,6 +229,180 @@ function bestHit(attacker, defender, moveNames) {  let best = null;
   return best;
 }
 
+// ---- Moteur de matchup partage (comparer / optimiser une equipe) ----
+function enemyMovesFor(tp, level) {
+  let moves = tp.moves || [];
+  let estimated = false;
+  if (!damagingMoveNames(moves).length) {
+    const guess = inferBestMoves(tp.speciesCalc || tp.species, level);
+    if (guess.length) { moves = guess; estimated = true; }
+  }
+  return { moves, estimated };
+}
+
+function verdictFor(myBest, theirBest, mySpe, theirSpe) {
+  let verdict = 'risky';
+  if (myBest && theirBest) {
+    if (myBest.pct >= 100) verdict = 'win';
+    else if (theirBest.pct >= 100) verdict = 'lose';
+    else if (myBest.pct >= 50 && theirBest.pct < 50) verdict = 'win';
+    else if (theirBest.pct >= 50 && myBest.pct < 50) verdict = 'lose';
+    else if (mySpe > theirSpe && myBest.pct >= theirBest.pct) verdict = 'win';
+  }
+  return verdict;
+}
+
+function buildMatchupRows(trainer, myTeam, scaleLevel) {
+  const mine = (myTeam || []).slice(0, 6).map(p => ({ raw: p, poke: buildPokemon(p) }));
+  const rows = [];
+  for (const me of mine) {
+    if (!me.poke) { rows.push({ mine: { species: me.raw.species, level: me.raw.level }, error: 'species inconnue', cells: [] }); continue; }
+    const cells = [];
+    for (const tp of trainer.team) {
+      const level = scaleLevel || tp.level || 50;
+      const opp = buildPokemon({ species: tp.speciesCalc || tp.species, level, ability: tp.ability, item: tp.item, moves: tp.moves });
+      if (!opp) { cells.push({ opp: { species: tp.species, level }, error: 'espece non reconnue' }); continue; }
+      const myBest = bestHit(me.poke, opp, me.raw.moves);
+      const enemy = enemyMovesFor(tp, level);
+      const theirBest = bestHit(opp, me.poke, enemy.moves);
+      const mySpe = me.poke.stats.spe;
+      const theirSpe = opp.stats.spe;
+      let note = null;
+      if (!myBest) note = 'aucun move offensif de ton cote';
+      else if (enemy.estimated) note = 'attaque adverse estimée : moves non renseignés dans le guide';
+      else if (!theirBest) note = 'moveset adverse incomplet dans le guide';
+      const verdict = verdictFor(myBest, theirBest, mySpe, theirSpe);
+      cells.push({
+        opp: { species: tp.species, level, types: opp.types, ability: tp.ability, item: tp.item, moves: tp.moves },
+        myBest, theirBest, mySpe, theirSpe, verdict, note,
+        theirBestEstimated: enemy.estimated,
+      });
+    }
+    rows.push({ mine: { species: me.raw.species, level: me.raw.level }, cells });
+  }
+  return rows;
+}
+
+function bestTeamPicks(trainer, pool, scaleLevel) {
+  const list = Array.isArray(pool) ? pool.slice(0, 80) : [];
+  const m = trainer.team.length;
+  if (!list.length || !m) return { picks: [], score: 0 };
+
+  // On calcule une matrice de poids une seule fois : candidat x Pokemon adverse.
+  const opponents = trainer.team.map(tp => {
+    const level = scaleLevel || tp.level || 50;
+    const enemy = enemyMovesFor(tp, level);
+    return {
+      level,
+      poke: buildPokemon({ species: tp.speciesCalc || tp.species, level, ability: tp.ability, item: tp.item, moves: tp.moves }),
+      moves: enemy.moves,
+    };
+  });
+
+  const valid = [];
+  for (let i = 0; i < list.length; i++) {
+    const poke = buildPokemon(list[i]);
+    if (!poke) continue;
+    const weights = [];
+    for (const opp of opponents) {
+      if (!opp.poke) { weights.push(0); continue; }
+      const myBest = bestHit(poke, opp.poke, list[i].moves);
+      const theirBest = bestHit(opp.poke, poke, opp.moves);
+      const verdict = verdictFor(myBest, theirBest, poke.stats.spe, opp.poke.stats.spe);
+      let w = 0;
+      if (myBest && !theirBest) w = 1.5;
+      else if (myBest && theirBest) {
+        w = verdict === 'win' ? 2 : verdict === 'lose' ? -1 : 0;
+        const diff = (myBest.pct || 0) - (theirBest.pct || 0);
+        w += Math.max(-0.3, Math.min(0.3, diff / 100));
+        if (poke.stats.spe > opp.poke.stats.spe) w += 0.05;
+      }
+      weights.push(Math.round(w * 1000) / 1000);
+    }
+    valid.push({ index: i, weights, sum: weights.reduce((s, w) => s + w, 0) });
+  }
+  if (!valid.length) return { picks: [], score: 0 };
+
+  const k = Math.min(6, valid.length);
+  const scoreSubset = (idxs) => {
+    let coverage = 0;
+    for (let j = 0; j < m; j++) {
+      let best = -Infinity;
+      for (const ii of idxs) {
+        const w = valid[ii].weights[j];
+        if (w > best) best = w;
+      }
+      coverage += best;
+    }
+    let total = 0;
+    for (const ii of idxs) total += valid[ii].sum;
+    return coverage + total * 0.01;
+  };
+
+  let bestIdx = [];
+  let bestScore = -Infinity;
+  const comboCount = (() => {
+    let c = 1;
+    for (let i = 0; i < k; i++) c = (c * (valid.length - i)) / (i + 1);
+    return c;
+  })();
+
+  if (comboCount <= 200000) {
+    const chosen = [];
+    const walk = (start) => {
+      if (chosen.length === k) {
+        const s = scoreSubset(chosen);
+        if (s > bestScore) { bestScore = s; bestIdx = chosen.slice(); }
+        return;
+      }
+      for (let i = start; i <= valid.length - (k - chosen.length); i++) {
+        chosen.push(i);
+        walk(i + 1);
+        chosen.pop();
+      }
+    };
+    walk(0);
+  } else {
+    // Trop de combinaisons : greedy + amelioration locale par echange.
+    const chosen = [];
+    const used = new Set();
+    while (chosen.length < k) {
+      let pick = -1;
+      let pickScore = -Infinity;
+      for (let i = 0; i < valid.length; i++) {
+        if (used.has(i)) continue;
+        const s = scoreSubset([...chosen, i]);
+        if (s > pickScore) { pickScore = s; pick = i; }
+      }
+      if (pick < 0) break;
+      chosen.push(pick);
+      used.add(pick);
+    }
+    bestIdx = chosen.slice();
+    bestScore = scoreSubset(bestIdx);
+    let improved = true;
+    while (improved) {
+      improved = false;
+      for (let pos = 0; pos < bestIdx.length; pos++) {
+        for (let i = 0; i < valid.length; i++) {
+          if (bestIdx.includes(i)) continue;
+          const trial = bestIdx.slice();
+          trial[pos] = i;
+          const s = scoreSubset(trial);
+          if (s > bestScore + 1e-9) {
+            bestScore = s;
+            bestIdx = trial;
+            improved = true;
+          }
+        }
+      }
+    }
+  }
+
+  const picks = bestIdx.map(ii => valid[ii].index);
+  return { picks, score: Math.round(bestScore * 100) / 100 };
+}
+
 let publicUrlCache = { url: null, at: 0 };
 async function getPublicUrl() {
   if (PUBLIC_URL) return PUBLIC_URL;
@@ -349,6 +524,8 @@ app.get('/api/trainers', (req, res) => {
     class: t.class,
     location: t.location,
     boss: t.boss,
+    reward: t.reward || '',
+    order: trainerOrder.get(t.id) || 0,
     teamCount: t.team.length,
     team: t.team.map(p => ({ species: p.species, level: p.level })),
   })));
@@ -373,7 +550,7 @@ app.get('/api/trainer/:id', (req, res) => {
     });
     return { ...p, types: data ? data.types : [], moveDetails };
   });
-  res.json({ ...t, team });
+  res.json({ ...t, order: trainerOrder.get(t.id) || 0, team });
 });
 
 app.get('/api/move-types', (req, res) => {
@@ -535,55 +712,26 @@ app.post('/api/matchup', (req, res) => {
   if (!Array.isArray(myTeam) || !myTeam.length) return res.status(400).json({ error: 'empty team' });
 
   const scaleLevel = Number(trainerLevel) > 0 ? Math.min(100, Math.max(1, Number(trainerLevel))) : null;
-  const mine = myTeam.slice(0, 6).map(p => ({ raw: p, poke: buildPokemon(p) }));
-  const rows = [];
-
-  for (const me of mine) {
-    if (!me.poke) { rows.push({ mine: { species: me.raw.species, level: me.raw.level }, error: 'species inconnue', cells: [] }); continue; }
-    const cells = [];
-    for (const tp of trainer.team) {
-      const level = scaleLevel || tp.level || 50;
-      const opp = buildPokemon({ species: tp.speciesCalc || tp.species, level, ability: tp.ability, item: tp.item, moves: tp.moves });
-      if (!opp) { cells.push({ opp: { species: tp.species, level }, error: 'espece non reconnue' }); continue; }
-      const myBest = bestHit(me.poke, opp, me.raw.moves);
-      let enemyMoves = tp.moves || [];
-      let estimated = false;
-      if (!damagingMoveNames(enemyMoves).length) {
-        const guess = inferBestMoves(tp.speciesCalc || tp.species, level);
-        if (guess.length) {
-          enemyMoves = guess;
-          estimated = true;
-        }
-      }
-      const theirBest = bestHit(opp, me.poke, enemyMoves);
-      const mySpe = me.poke.stats.spe;
-      const theirSpe = opp.stats.spe;
-      let verdict = 'risky';
-      let note = null;
-      if (!myBest) note = 'aucun move offensif de ton cote';
-      else if (estimated) note = 'attaque adverse estimée : moves non renseignés dans le guide';
-      else if (!theirBest) note = 'moveset adverse incomplet dans le guide';
-      if (myBest && theirBest) {
-        if (myBest.pct >= 100) verdict = 'win';
-        else if (theirBest.pct >= 100) verdict = 'lose';
-        else if (myBest.pct >= 50 && theirBest.pct < 50) verdict = 'win';
-        else if (theirBest.pct >= 50 && myBest.pct < 50) verdict = 'lose';
-        else if (mySpe > theirSpe && myBest.pct >= theirBest.pct) verdict = 'win';
-      }
-      cells.push({
-        opp: { species: tp.species, level, types: opp.types, ability: tp.ability, item: tp.item, moves: tp.moves },
-        myBest, theirBest, mySpe, theirSpe, verdict, note,
-        theirBestEstimated: estimated,
-      });
-    }
-    rows.push({ mine: { species: me.raw.species, level: me.raw.level }, cells });
-  }
-
   res.json({
     trainer: { id: trainer.id, name: trainer.name, class: trainer.class, location: trainer.location },
     trainerLevel: scaleLevel,
-    rows,
+    rows: buildMatchupRows(trainer, myTeam, scaleLevel),
   });
+});
+
+// Meilleure equipe de 6 parmi l'equipe + les boites (teste toutes les combinaisons).
+app.post('/api/matchup/best', (req, res) => {
+  const { trainerId, pool, trainerLevel } = req.body || {};
+  const trainer = trainerById.get(trainerId);
+  if (!trainer) return res.status(404).json({ error: 'trainer not found' });
+  if (!Array.isArray(pool) || !pool.length) return res.status(400).json({ error: 'pool vide' });
+  const scaleLevel = Number(trainerLevel) > 0 ? Math.min(100, Math.max(1, Number(trainerLevel))) : null;
+  try {
+    const result = bestTeamPicks(trainer, pool, scaleLevel);
+    res.json({ ...result, trainerLevel: scaleLevel });
+  } catch (e) {
+    res.status(500).json({ error: 'optimisation impossible' });
+  }
 });
 
 async function start() {
