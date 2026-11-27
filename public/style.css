@@ -489,6 +489,7 @@ main { padding: 12px 12px 8px; }
 .mon-species { font-weight: 500; color: var(--muted); font-size: 12px; }
 .mon-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
 .mon-card .types { margin-top: 4px; gap: 3px; }
+.mon-box { font-size: 10px; color: var(--muted); margin-top: 3px; letter-spacing: .2px; }
 .mon-card .type { font-size: 9px; padding: 2px 6px; }
 .mon-hp { text-align: right; color: var(--muted); font-size: 10px; line-height: 1.1; flex: 0 0 auto; }
 .mon-hp b { display: block; color: var(--text); font-size: 17px; line-height: 1; }

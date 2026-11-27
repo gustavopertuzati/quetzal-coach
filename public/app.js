@@ -141,6 +141,11 @@ function saveMonToClient(m) {
     natureFr: m.natureFr,
     types: m.types || [],
     shiny: !!m.shiny,
+    box: m.box,
+    boxName: m.boxName,
+    hpCurrent: m.hpCurrent,
+    deadFromBox: !!m.deadFromBox,
+    deadFromHp: !!m.deadFromHp,
     fromSave: true,
     source: m.source,
   };
@@ -175,6 +180,7 @@ function nzNickname(key) {
 
 function isDead(ctx, m) {
   if (!ctx || !ctx.profile || !ctx.player) return false;
+  if (m && (m.deadFromBox || m.deadFromHp)) return true;
   if (state.nuzlocke[nzKey(ctx.profile, ctx.player, m)]) return true;
   // Anciennes cles enregistrees avec une espece mal lue : on retombe sur le surnom.
   const nick = String(m.nickname || '').toUpperCase();
@@ -190,6 +196,13 @@ function deadCountFor(profile, player) {
   for (const [k, v] of Object.entries(state.nuzlocke || {})) {
     if (!v || !k.startsWith(prefix)) continue;
     nicks.add(nzNickname(k) || k);
+  }
+  const save = saveByKey(profile, player);
+  if (save) {
+    for (const m of [...(save.party || []), ...(save.boxes || [])]) {
+      if (!m || (!m.deadFromBox && !m.deadFromHp)) continue;
+      nicks.add(String(m.nickname || m.species || '').toUpperCase());
+    }
   }
   return nicks.size;
 }
@@ -347,7 +360,7 @@ function renderRun() {
   const cap = currentCap(p);
   const next = nextRunTarget(p);
   const deadCtx = { profile: save.profile, player: save.player };
-  const dead = Object.keys(state.nuzlocke || {}).filter(k => k.startsWith(save.profile + '|' + save.player + '|')).length;
+  const dead = deadCountFor(save.profile, save.player);
   const alive = (save.party || []).filter(m => !isDead(deadCtx, m)).length;
   const caught = Object.values(p.routes || {}).filter(r => r && r.status === 'caught').length;
   const totalRoutes = (guide.routes || []).length;
@@ -654,6 +667,12 @@ function renderSaveMonCard(m, ctx) {
   const shiny = m.shiny ? ' · ✨' : '';
   const sub = `Nv. ${esc(m.level)}` + (estimated ? ' · stats estimées' : (nature ? ' · ' + esc(nature) : '') + ability) + shiny;
   const dead = isDead(ctx, m);
+  const autoDead = !!(m.deadFromBox || m.deadFromHp);
+  const boxName = m.boxName ? String(m.boxName) : '';
+  const boxLabel = m.box ? `Boîte ${m.box}${boxName ? ' · ' + boxName : ''}` : '';
+  const deadNote = m.deadFromBox
+    ? `Boîte « ${boxName || 'DEAD'} » — mort Nuzlocke`
+    : m.deadFromHp ? 'K.O. (0 PV) — mort Nuzlocke' : 'Tombé au combat — mémorial Nuzlocke';
   const key = ctx ? nzKey(ctx.profile, ctx.player, m) : '';
   const statCells = ['atk', 'def', 'spa', 'spd', 'spe']
     .map(k => `<span><b>${esc(stats[k] ?? '—')}</b>${statLabel(k)}</span>`).join('');
@@ -665,10 +684,11 @@ function renderSaveMonCard(m, ctx) {
         <div class="mon-name">${esc(name)} ${species}${dead ? ' <span class="dead-badge">☠ MORT</span>' : ''}</div>
         <div class="mon-sub">${sub}</div>
         ${typeBadges(m.types || [])}
-        ${dead ? '<div class="dead-note">Tombé au combat — mémorial Nuzlocke</div>' : ''}
+        ${boxLabel ? `<div class="mon-box">${esc(boxLabel)}</div>` : ''}
+        ${dead ? `<div class="dead-note">${esc(deadNote)}</div>` : ''}
       </div>
       <div class="mon-hp"><b>${esc(stats.hp ?? '—')}</b>PV</div>
-      ${ctx ? `<button class="nz-toggle ${dead ? 'is-dead' : ''}" data-nz-key="${esc(key)}" data-nz-dead="${dead ? 1 : 0}" title="${dead ? 'Marquer comme vivant' : 'Marquer comme mort'}" aria-label="${dead ? 'Marquer comme vivant' : 'Marquer comme mort'}">${dead ? '❤' : '☠'}</button>` : ''}
+      ${ctx && !autoDead ? `<button class="nz-toggle ${dead ? 'is-dead' : ''}" data-nz-key="${esc(key)}" data-nz-dead="${dead ? 1 : 0}" title="${dead ? 'Marquer comme vivant' : 'Marquer comme mort'}" aria-label="${dead ? 'Marquer comme vivant' : 'Marquer comme mort'}">${dead ? '❤' : '☠'}</button>` : ''}
     </div>
     <div class="stat-grid">${statCells}</div>
     ${moves.length ? `<details class="mon-moves"><summary>${moves.length} attaque${moves.length > 1 ? 's' : ''}</summary>
@@ -734,7 +754,7 @@ function renderBoxes() {
     html += `<div class="list">${dead.map(m => renderSaveMonCard(m, ctx)).join('')}</div>`;
   }
 
-  html += '<div class="save-note">Lecture seule — la sauvegarde n’est jamais modifiée. Le ☠ permet de marquer un Pokémon mort ou de le relever.</div>';
+  html += '<div class="save-note">Lecture seule — la sauvegarde n’est jamais modifiée. Détection auto des morts : Pokémon placés dans une boîte nommée <b>DEAD</b> / <b>MORT</b> / <b>CIMETIÈRE</b>. Les autres morts se marquent avec ☠.</div>';
   box.innerHTML = html;
   bindDeadToggles(box);
 }
