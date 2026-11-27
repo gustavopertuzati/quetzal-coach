@@ -45,6 +45,7 @@ const state = {
   progress: null,
   progressCtx: null,
   progressTimer: null,
+  lastSaveSignature: '',
   runFilter: '',
   ideas: [],
   gameTimer: null,
@@ -161,6 +162,24 @@ function saveDate(iso) {
   if (isNaN(d)) return '—';
   return d.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' }) + ' ' +
     d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+}
+
+function syncTime(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (isNaN(d)) return '';
+  return d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+}
+
+function saveSignature(s) {
+  if (!s) return '';
+  return JSON.stringify({
+    at: s.updatedAt,
+    sync: s.syncedAt,
+    badges: s.badges,
+    party: (s.party || []).map(m => [m.species, m.nickname, m.level, m.hpCurrent, m.stats && m.stats.hp]),
+    boxes: (s.boxes || []).map(m => [m.species, m.nickname, m.level, m.box, m.boxName, m.deadFromBox, m.deadFromHp, m.hpCurrent]),
+  });
 }
 
 // ---- Nuzlocke : Pokémon marqués morts (partagé, stocké côté serveur) ----
@@ -458,6 +477,8 @@ function renderRun() {
     if (x && state.source === 'save') {
       state.saveSlot = { profile, player };
       state.team = saveToClientTeam(x);
+      state.matchupTeam = null;
+      state.lastSaveSignature = saveSignature(x);
       localStorage.setItem(WHO_KEY, 'save:' + profile + ':' + player);
       updateWhoButton();
     }
@@ -727,6 +748,8 @@ function renderBoxes() {
     if (x && state.source === 'save') {
       state.saveSlot = { profile, player };
       state.team = saveToClientTeam(x);
+      state.matchupTeam = null;
+      state.lastSaveSignature = saveSignature(x);
       localStorage.setItem(WHO_KEY, 'save:' + profile + ':' + player);
       if (state.view === 'team') renderTeam();
     }
@@ -739,7 +762,7 @@ function renderBoxes() {
   const alive = boxes.filter(b => !isDead(ctx, b));
   const dead = boxes.filter(b => isDead(ctx, b));
 
-  meta.innerHTML = `Dernière sauvegarde : <b>${esc(saveDate(s.updatedAt))}</b> · ${s.partyCount} en équipe · ${boxes.length} en boîte${dead.length ? ' · ' + dead.length + ' mort' + (dead.length > 1 ? 's' : '') : ''}`;
+  meta.innerHTML = `Dernière sauvegarde : <b>${esc(saveDate(s.updatedAt))}</b>${s.syncedAt ? ' · reçu <b>' + esc(syncTime(s.syncedAt)) + '</b>' : ''} · ${s.partyCount} en équipe · ${boxes.length} en boîte${dead.length ? ' · ' + dead.length + ' mort' + (dead.length > 1 ? 's' : '') : ''}`;
   meta.className = 'sync-line ok';
 
   let html = `<div class="save-section">Boîtes (${alive.length} vivant${alive.length > 1 ? 's' : ''})</div>`;
@@ -874,7 +897,7 @@ async function openGate() {
 
 function startGateRefresh() {
   stopGateRefresh();
-  const signature = () => JSON.stringify(state.saves.map(s => [s.profile, s.player, s.updatedAt, s.partyCount, s.boxCount])) + JSON.stringify(state.nuzlocke);
+  const signature = () => JSON.stringify(state.saves.map(s => [s.profile, s.player, s.updatedAt, s.syncedAt, s.partyCount, s.boxCount, s.badges])) + JSON.stringify(state.nuzlocke);
   state.gateTimer = setInterval(async () => {
     if ($('#playerGate').classList.contains('hidden')) { stopGateRefresh(); return; }
     const before = signature();
@@ -951,7 +974,7 @@ function renderGate() {
           <div class="meta">
             <div class="name">${esc(s.trainerName || s.label)} <span class="badge green">Sauvegarde</span></div>
             <div class="sprite-row">${(s.party || []).map(m => sprite(m.species, 'sm')).join('')}</div>
-            <div class="sub">${s.partyCount} en équipe · ${s.boxCount} en boîte${saveBadgeCount(s) !== null ? ' · 🏅 ' + saveBadgeCount(s) + '/8' : ''}${deadCountFor(s.profile, s.player) ? ' · ☠ ' + deadCountFor(s.profile, s.player) : ''} · ${esc(saveDate(s.updatedAt))}</div>
+            <div class="sub">${s.partyCount} en équipe · ${s.boxCount} en boîte${saveBadgeCount(s) !== null ? ' · 🏅 ' + saveBadgeCount(s) + '/8' : ''}${deadCountFor(s.profile, s.player) ? ' · ☠ ' + deadCountFor(s.profile, s.player) : ''} · ${esc(saveDate(s.updatedAt))}${s.syncedAt ? ' · sync ' + esc(syncTime(s.syncedAt)) : ''}</div>
           </div>
           ${selected ? '<span class="badge">Dernier</span>' : ''}
         </button>`;
@@ -1027,6 +1050,7 @@ async function chooseSave(profile, player) {
   state.player = null;
   state.team = saveToClientTeam(s);
   state.matchupTeam = null;
+  state.lastSaveSignature = saveSignature(s);
   localStorage.setItem(WHO_KEY, 'save:' + s.profile + ':' + s.player);
   localStorage.setItem(SAVE_TAB_KEY, s.profile + ':' + s.player);
   $('#playerGate').classList.add('hidden');
@@ -1034,31 +1058,30 @@ async function chooseSave(profile, player) {
   clearInterval(state.pollTimer);
   clearInterval(state.gameTimer);
   clearInterval(state.saveRefreshTimer);
-  state.saveRefreshTimer = setInterval(refreshSaveTeam, 30000);
+  state.saveRefreshTimer = setInterval(refreshSaveTeam, 10000);
   updateWhoButton();
   setView('team');
-  updateSyncLine('Sauvegarde du ' + saveDate(s.updatedAt) + ' · ' + s.partyCount + ' Pokémon' + (saveBadgeCount(s) !== null ? ' · ' + saveBadgeCount(s) + '/8 badges' : ''), 'ok');
+  updateSyncLine('Sauvegarde du ' + saveDate(s.updatedAt) + ' · ' + s.partyCount + ' Pokémon' + (saveBadgeCount(s) !== null ? ' · ' + saveBadgeCount(s) + '/8 badges' : '') + (s.syncedAt ? ' · reçu ' + syncTime(s.syncedAt) : ''), 'ok');
 }
 
 async function refreshSaveTeam() {
   if (state.source !== 'save' || !state.saveSlot || document.hidden) return;
   await loadSaves(true);
-  await loadNuzlocke();
-  await loadProgress(state.saveSlot.profile, state.saveSlot.player);
   const s = saveByKey(state.saveSlot.profile, state.saveSlot.player);
   if (!s) return;
-  const next = saveToClientTeam(s);
-  if (teamSignature(next) !== teamSignature(state.team)) {
-    state.team = next;
-    state.matchupTeam = null;
-    if (state.view === 'team' || state.view === 'boxes') {
-      renderTeam();
-      renderBoxes();
-    }
-    if (state.view === 'run') renderRun();
-    if (state.view === 'matchup') renderMatchup();
-    updateSyncLine('Sauvegarde mise à jour · ' + saveDate(s.updatedAt), 'ok');
-  }
+  const sig = saveSignature(s);
+  if (sig === state.lastSaveSignature) return;
+  await loadNuzlocke();
+  await loadProgress(state.saveSlot.profile, state.saveSlot.player);
+  state.lastSaveSignature = sig;
+  state.team = saveToClientTeam(s);
+  state.matchupTeam = null;
+  if (state.view === 'team') renderTeam();
+  if (state.view === 'boxes') renderBoxes();
+  if (state.view === 'run') renderRun();
+  if (state.view === 'matchup') renderMatchup();
+  if (state.view === 'trainers') renderTrainers();
+  updateSyncLine('Sauvegarde mise à jour · ' + saveDate(s.updatedAt) + (s.syncedAt ? ' · reçu ' + syncTime(s.syncedAt) : ''), 'ok');
 }
 
 async function choosePlayer(id) {
