@@ -168,14 +168,30 @@ function nzKey(profile, player, m) {
   return [profile, player, m.species, m.nickname || ''].join('|');
 }
 
+function nzNickname(key) {
+  const parts = String(key || '').split('|');
+  return (parts.length >= 4 ? parts.slice(3).join('|') : '').toUpperCase();
+}
+
 function isDead(ctx, m) {
   if (!ctx || !ctx.profile || !ctx.player) return false;
-  return !!state.nuzlocke[nzKey(ctx.profile, ctx.player, m)];
+  if (state.nuzlocke[nzKey(ctx.profile, ctx.player, m)]) return true;
+  // Anciennes cles enregistrees avec une espece mal lue : on retombe sur le surnom.
+  const nick = String(m.nickname || '').toUpperCase();
+  if (!nick) return false;
+  const prefix = ctx.profile + '|' + ctx.player + '|';
+  return Object.keys(state.nuzlocke || {}).some(k =>
+    state.nuzlocke[k] && k.startsWith(prefix) && nzNickname(k) === nick);
 }
 
 function deadCountFor(profile, player) {
   const prefix = profile + '|' + player + '|';
-  return Object.keys(state.nuzlocke || {}).filter(k => k.startsWith(prefix)).length;
+  const nicks = new Set();
+  for (const [k, v] of Object.entries(state.nuzlocke || {})) {
+    if (!v || !k.startsWith(prefix)) continue;
+    nicks.add(nzNickname(k) || k);
+  }
+  return nicks.size;
 }
 
 async function setDead(key, dead) {
