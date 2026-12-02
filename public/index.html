@@ -58,12 +58,24 @@
       <p class="hint" id="teamHint">Niveau + stats calculés automatiquement (IV 31, EVs selon le preset).</p>
     </section>
 
+    <section id="view-moves" class="view">
+      <div class="section-head">
+        <h2>Capacités</h2>
+        <span id="moveSync" class="sync-line"></span>
+      </div>
+      <div class="ask-box">
+        <input id="moveSpecies" list="runSpeciesDatalist" placeholder="Choisir un Pokémon… (ex. Roserade)" autocomplete="off">
+        <button id="moveGo" class="primary" aria-label="Voir les capacités">✨</button>
+      </div>
+      <div id="moveChips" class="chips"></div>
+      <div id="moveAdvice"></div>
+    </section>
+
     <section id="view-matchup" class="view">
       <div class="section-head">
         <h2>Matchup</h2>
         <select id="trainerSelect"></select>
-      </div>
-      <label class="auto-level"><input type="checkbox" id="autoLevel" checked> Niveau dresseur = mon équipe</label>
+      </div>      <label class="auto-level"><input type="checkbox" id="autoLevel" checked> Niveau dresseur = mon équipe</label>
       <div class="section-head" style="margin-top:12px">
         <h2 style="font-size:15px">Composition de test</h2>
         <div class="chips" style="margin:0;padding:0">
@@ -131,6 +143,7 @@
     <button data-view="boxes">Boîtes</button>
     <button data-view="run">Run</button>
     <button data-view="matchup">Matchup</button>
+    <button data-view="moves">Moves</button>
   </nav>
 
   <div id="playerGate" class="gate hidden">

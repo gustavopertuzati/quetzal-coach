@@ -11,6 +11,7 @@ const { Dex } = require('@pkmn/dex');
 const db = require('./db');
 const { searchGuide } = require('./guide-search');
 const pokedex = require('./pokedex');
+const { buildMoveAdvice } = require('./moves-advisor');
 
 const app = express();
 const PORT = process.env.PORT || 3100;
@@ -644,6 +645,25 @@ app.get('/api/moves', (req, res) => {
     .map(([name, m]) => ({ name, type: m.type, category: m.category, bp: m.bp }))
     .sort((a, b) => a.name.localeCompare(b.name));
   res.json(list);
+});
+
+app.post('/api/moves/advice', (req, res) => {
+  const body = req.body || {};
+  const species = String(body.species || '').trim().slice(0, 40);
+  if (!species) return res.status(400).json({ error: 'espece manquante' });
+  const tutorGuide = (guide.calameo || guide.source || '') + (guide.calameo || guide.source ? '?page=9' : '');
+  try {
+    res.json(buildMoveAdvice({
+      species,
+      level: body.level,
+      stats: body.stats,
+      currentMoves: Array.isArray(body.currentMoves) ? body.currentMoves : [],
+      badges: body.badges,
+      tutorGuide,
+    }));
+  } catch (e) {
+    res.status(500).json({ error: 'conseil impossible' });
+  }
 });
 
 app.get('/api/abilities', (req, res) => {

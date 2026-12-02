@@ -57,6 +57,8 @@ const state = {
   pollTimer: null,
   selectedTrainer: null,
   matchupTeam: null,
+  moveSpecies: '',
+  moveSaveKey: '',
   progOpen: false,
   filter: 'boss',
   search: '',
@@ -1051,6 +1053,8 @@ async function chooseSave(profile, player) {
   state.team = saveToClientTeam(s);
   state.matchupTeam = null;
   state.lastSaveSignature = saveSignature(s);
+  state.moveSpecies = '';
+  state.moveSaveKey = '';
   localStorage.setItem(WHO_KEY, 'save:' + s.profile + ':' + s.player);
   localStorage.setItem(SAVE_TAB_KEY, s.profile + ':' + s.player);
   $('#playerGate').classList.add('hidden');
@@ -1182,6 +1186,7 @@ function setView(name) {
   if (name === 'boxes') renderBoxes();
   if (name === 'run') renderRun();
   if (name === 'matchup') renderMatchup();
+  if (name === 'moves') renderMoveChips();
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
@@ -1709,6 +1714,154 @@ async function optimizeMatchupTeam() {
   }
 }
 
+// ---- Conseiller de capacités (page Moves) ----
+function moveCandidates() {
+  const save = selectedSave();
+  if (!save) return [];
+  const ctx = { profile: save.profile, player: save.player };
+  const list = [];
+  for (const m of save.party || []) list.push({ ...m, moveFrom: 'Équipe' });
+  for (const m of save.boxes || []) {
+    if (!isDead(ctx, m)) list.push({ ...m, moveFrom: 'Boîte' });
+  }
+  return list;
+}
+
+function renderMoveChips() {
+  const box = $('#moveChips');
+  if (!box) return;
+  const save = selectedSave();
+  const key = save ? save.profile + ':' + save.player : '';
+  if (state.moveSaveKey !== key) {
+    state.moveSaveKey = key;
+    state.moveSpecies = '';
+    const advice = $('#moveAdvice');
+    if (advice) advice.innerHTML = '';
+  }
+  const candidates = moveCandidates();
+  box.innerHTML = candidates.slice(0, 24).map((m, i) => `
+    <button class="chip" data-move-idx="${i}" data-move-species="${esc(m.species)}">
+      ${esc(monLabel(m))}
+      <small>Nv.${esc(m.level)} · ${esc(m.moveFrom)}</small>
+    </button>`).join('');
+  box.querySelectorAll('[data-move-idx]').forEach(b => b.addEventListener('click', () => {
+    const m = candidates[Number(b.dataset.moveIdx)];
+    if (!m) return;
+    const input = $('#moveSpecies');
+    if (input) input.value = monLabel(m);
+    loadMoveAdvice(m);
+  }));
+  const input = $('#moveSpecies');
+  if (input && state.moveSpecies && !input.value) input.value = state.moveSpecies;
+  if (!state.moveSpecies && candidates.length) loadMoveAdvice(candidates[0]);
+}
+
+function moveCategoryFr(cat) {
+  return { Physical: 'Physique', Special: 'Spécial', Status: 'Statut' }[cat] || cat || '';
+}
+
+function moveCardHtml(m, opts = {}) {
+  const score = Number(m.score) || 0;
+  const cls = score >= 120 ? 'great' : score >= 80 ? 'good' : score >= 50 ? 'mid' : 'weak';
+  const bits = [];
+  if (m.bp) bits.push(m.bp + ' BP');
+  if (m.category) bits.push(moveCategoryFr(m.category));
+  if (m.acc) bits.push('Préc. ' + m.acc + '%');
+  if (m.pp) bits.push('PP ' + m.pp);
+  const source = opts.current ? 'Actuel' : (m.source || '');
+  return `<div class="move-advice ${cls} ${m.known ? 'known' : ''}">
+    <div class="move-advice-head">${typeChip(m.type)}<b>${esc(m.name)}</b><span class="move-score">${score}</span></div>
+    <div class="move-advice-meta">${esc(bits.join(' · '))}</div>
+    <div class="move-advice-source">${esc(source)}${m.known ? ' · déjà connu' : ''}${m.future ? ' · à venir' : ''}${opts.current && score < 60 ? ' · à remplacer' : ''}</div>
+    ${m.reason ? `<div class="move-advice-reason">${esc(m.reason)}</div>` : ''}
+  </div>`;
+}
+
+function renderMoveAdvice(r, mon) {
+  const box = $('#moveAdvice');
+  const sync = $('#moveSync');
+  if (!box) return;
+  if (sync) { sync.textContent = 'Prêt'; sync.className = 'sync-line ok'; }
+  if (r.error) {
+    box.innerHTML = `<div class="empty">${esc(r.error)}</div>`;
+    return;
+  }
+  const label = mon ? monLabel(mon) : r.species;
+  const extra = mon && mon.nickname && mon.nickname !== mon.species ? ` <span class="mon-species">${esc(r.species)}</span>` : '';
+  const stats = r.stats || {};
+  const statCells = ['atk', 'def', 'spa', 'spd', 'spe']
+    .map(k => `<span><b>${esc(stats[k] ?? '—')}</b>${statLabel(k)}</span>`).join('');
+  const current = (r.current || []).length
+    ? r.current.map(m => moveCardHtml(m, { current: true })).join('')
+    : '<div class="save-note">Aucun move connu (ou Pokémon hors sauvegarde).</div>';
+  const recos = (r.recommended || []).map(m => moveCardHtml(m)).join('');
+  const alts = (r.alternatives || []).map(m => moveCardHtml(m)).join('');
+  box.innerHTML = `
+    <article class="card move-mon">
+      <div class="move-mon-head">
+        ${sprite(r.species, 'md')}
+        <div class="move-mon-title">
+          <div class="mon-name">${esc(label)}${extra}</div>
+          <div class="mon-sub">Nv. ${esc(r.level)}${r.tutorAvailable ? ' · Move Tutor débloqué' : ' · Move Tutor après Badge 1'}</div>
+          ${typeBadges(r.types || [])}
+        </div>
+        <div class="mon-hp"><b>${esc(stats.hp ?? '—')}</b>PV</div>
+      </div>
+      <div class="stat-grid">${statCells}</div>
+    </article>
+    <div class="section-head"><h2 style="font-size:15px">Actuel</h2></div>
+    <div class="move-advice-list">${current}</div>
+    <div class="section-head" style="margin-top:14px"><h2 style="font-size:15px">Set conseillé</h2></div>
+    <div class="move-advice-list">${recos || '<div class="empty">Aucune recommandation.</div>'}</div>
+    ${alts ? `<details class="move-alts"><summary>Autres options utiles (${alts ? r.alternatives.length : 0})</summary><div class="move-advice-list">${alts}</div></details>` : ''}
+    <p class="hint">${esc(r.note || '')}${r.tutorGuide ? ` · <a href="${esc(r.tutorGuide)}" target="_blank" rel="noopener">Guide page 9</a>` : ''}</p>
+    <p class="hint">Score indicatif : puissance + STAB + utilité (statut, soin, boost). Les CT/CS ne sont pas listées par le guide ; ces moves s’obtiennent par niveau ou au Move Tutor.</p>`;
+}
+
+async function loadMoveAdvice(target) {
+  const box = $('#moveAdvice');
+  const sync = $('#moveSync');
+  if (!box) return;
+  let mon = null;
+  let species = '';
+  if (target && typeof target === 'object') { mon = target; species = target.species; }
+  else if (typeof target === 'string') {
+    const q = target.trim().toLowerCase();
+    mon = moveCandidates().find(m =>
+      String(m.species || '').toLowerCase() === q ||
+      String(m.nickname || '').toLowerCase() === q) || null;
+    species = mon ? mon.species : target.trim();
+  }
+  if (!species) return;
+  state.moveSpecies = species;
+  const input = $('#moveSpecies');
+  if (input) input.value = mon ? monLabel(mon) : species;
+  const level = mon && Number(mon.level) ? Number(mon.level) : (state.progress ? currentCap(state.progress) : 50);
+  const rawMoves = mon ? (Array.isArray(mon.moveDetails) && mon.moveDetails.length ? mon.moveDetails : (mon.moves || [])) : [];
+  const currentMoves = rawMoves.map(mv => typeof mv === 'string'
+    ? { name: mv }
+    : ({ id: mv.id, name: mv.name, type: mv.type, category: mv.category, bp: mv.bp, acc: mv.acc, pp: mv.pp }));
+  if (sync) { sync.textContent = 'Analyse…'; sync.className = 'sync-line'; }
+  box.innerHTML = '<div class="pill">Recherche des meilleures capacités…</div>';
+  try {
+    const r = await json('/api/moves/advice', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        species,
+        level,
+        stats: mon && mon.stats ? mon.stats : undefined,
+        currentMoves,
+        badges: state.progress ? state.progress.badges : 0,
+      }),
+    });
+    renderMoveAdvice(r, mon);
+  } catch (e) {
+    if (sync) { sync.textContent = 'Erreur'; sync.className = 'sync-line err'; }
+    box.innerHTML = `<div class="empty">Erreur : ${esc(e.message)}</div>`;
+  }
+}
+
 function renderMatchup() {
   const sel = $('#trainerSelect');
   if (!sel) return;
@@ -2061,6 +2214,15 @@ async function init() {
     renderRun();
   });
   initVoiceAsk();
+  const moveGo = $('#moveGo');
+  if (moveGo) moveGo.addEventListener('click', () => {
+    const input = $('#moveSpecies');
+    if (input && input.value.trim()) loadMoveAdvice(input.value.trim());
+  });
+  const moveInput = $('#moveSpecies');
+  if (moveInput) moveInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && moveInput.value.trim()) loadMoveAdvice(moveInput.value.trim());
+  });
   const askBtn = $('#askBtn');
   if (askBtn) askBtn.addEventListener('click', askGuide);
   const askJump = $('#askJump');
