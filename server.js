@@ -10,6 +10,7 @@ const { ABILITIES } = require('@smogon/calc/dist/data/abilities');
 const { Dex } = require('@pkmn/dex');
 const db = require('./db');
 const { searchGuide } = require('./guide-search');
+const pokedex = require('./pokedex');
 
 const app = express();
 const PORT = process.env.PORT || 3100;
@@ -104,7 +105,7 @@ function findNature(name) {
 const ZERO_EVS = { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 };
 const MAX_IVS = { hp: 31, atk: 31, def: 31, spa: 31, spd: 31, spe: 31 };
 
-function buildPokemon({ species, level, nature, evs, ivs, ability, item, moves }) {
+function buildPokemon({ species, level, nature, evs, ivs, ability, item, moves, baseStats }) {
   const sp = findSpecies(species);
   if (!sp) return null;
   const opts = {
@@ -114,6 +115,7 @@ function buildPokemon({ species, level, nature, evs, ivs, ability, item, moves }
     ivs: { ...MAX_IVS, ...(ivs || {}) },
     moves: (moves || []).map(findMove).filter(Boolean),
   };
+  if (baseStats) opts.overrides = { baseStats };
   const ab = findAbility(ability);
   if (ab) opts.ability = ab;
   const it = findItem(item);
@@ -252,6 +254,11 @@ function verdictFor(myBest, theirBest, mySpe, theirSpe) {
   return verdict;
 }
 
+function actualSpeed(raw, poke) {
+  const s = raw && raw.stats && Number(raw.stats.spe);
+  return Number.isFinite(s) && s > 0 ? s : (poke ? poke.stats.spe : 0);
+}
+
 function buildMatchupRows(trainer, myTeam, scaleLevel) {
   const mine = (myTeam || []).slice(0, 6).map(p => ({ raw: p, poke: buildPokemon(p) }));
   const rows = [];
@@ -260,21 +267,30 @@ function buildMatchupRows(trainer, myTeam, scaleLevel) {
     const cells = [];
     for (const tp of trainer.team) {
       const level = scaleLevel || tp.level || 50;
-      const opp = buildPokemon({ species: tp.speciesCalc || tp.species, level, ability: tp.ability, item: tp.item, moves: tp.moves });
-      if (!opp) { cells.push({ opp: { species: tp.species, level }, error: 'espece non reconnue' }); continue; }
+      const dexName = tp.speciesCalc || tp.species;
+      const formName = tp.species || dexName;
+      const pd = pokedex.get(formName) || pokedex.get(dexName);
+      const baseStats = pokedex.baseStats(formName) || pokedex.baseStats(dexName);
+      const opp = buildPokemon({ species: dexName, level, ability: tp.ability, item: tp.item, moves: tp.moves, baseStats });
+      if (!opp) { cells.push({ opp: { species: tp.species, level, spe: null, baseSpe: pd ? pd.spe : null }, error: 'espece non reconnue' }); continue; }
       const myBest = bestHit(me.poke, opp, me.raw.moves);
       const enemy = enemyMovesFor(tp, level);
       const theirBest = bestHit(opp, me.poke, enemy.moves);
-      const mySpe = me.poke.stats.spe;
+      const mySpe = actualSpeed(me.raw, me.poke);
       const theirSpe = opp.stats.spe;
       let note = null;
       if (!myBest) note = 'aucun move offensif de ton cote';
       else if (enemy.estimated) note = 'attaque adverse estimée : moves non renseignés dans le guide';
       else if (!theirBest) note = 'moveset adverse incomplet dans le guide';
       const verdict = verdictFor(myBest, theirBest, mySpe, theirSpe);
+      const speed = mySpe > theirSpe ? 'faster' : mySpe < theirSpe ? 'slower' : 'tie';
+      const danger = theirSpe > mySpe && !!theirBest && theirBest.pct >= 100;
       cells.push({
-        opp: { species: tp.species, level, types: opp.types, ability: tp.ability, item: tp.item, moves: tp.moves },
-        myBest, theirBest, mySpe, theirSpe, verdict, note,
+        opp: {
+          species: tp.species, level, types: opp.types, ability: tp.ability, item: tp.item, moves: tp.moves,
+          spe: theirSpe, baseSpe: pd ? pd.spe : null,
+        },
+        myBest, theirBest, mySpe, theirSpe, speed, danger, verdict, note,
         theirBestEstimated: enemy.estimated,
       });
     }
@@ -292,30 +308,34 @@ function bestTeamPicks(trainer, pool, scaleLevel) {
   const opponents = trainer.team.map(tp => {
     const level = scaleLevel || tp.level || 50;
     const enemy = enemyMovesFor(tp, level);
+    const dexName = tp.speciesCalc || tp.species;
+    const formName = tp.species || dexName;
+    const baseStats = pokedex.baseStats(formName) || pokedex.baseStats(dexName);
     return {
       level,
-      poke: buildPokemon({ species: tp.speciesCalc || tp.species, level, ability: tp.ability, item: tp.item, moves: tp.moves }),
+      poke: buildPokemon({ species: dexName, level, ability: tp.ability, item: tp.item, moves: tp.moves, baseStats }),
       moves: enemy.moves,
     };
   });
 
   const valid = [];
   for (let i = 0; i < list.length; i++) {
-    const poke = buildPokemon(list[i]);
+    const poke = buildPokemon({ ...list[i], baseStats: pokedex.baseStats(list[i].species) });
     if (!poke) continue;
+    const mySpe = actualSpeed(list[i], poke);
     const weights = [];
     for (const opp of opponents) {
       if (!opp.poke) { weights.push(0); continue; }
       const myBest = bestHit(poke, opp.poke, list[i].moves);
       const theirBest = bestHit(opp.poke, poke, opp.moves);
-      const verdict = verdictFor(myBest, theirBest, poke.stats.spe, opp.poke.stats.spe);
+      const verdict = verdictFor(myBest, theirBest, mySpe, opp.poke.stats.spe);
       let w = 0;
       if (myBest && !theirBest) w = 1.5;
       else if (myBest && theirBest) {
         w = verdict === 'win' ? 2 : verdict === 'lose' ? -1 : 0;
         const diff = (myBest.pct || 0) - (theirBest.pct || 0);
         w += Math.max(-0.3, Math.min(0.3, diff / 100));
-        if (poke.stats.spe > opp.poke.stats.spe) w += 0.05;
+        if (mySpe > opp.poke.stats.spe) w += 0.05;
       }
       weights.push(Math.round(w * 1000) / 1000);
     }

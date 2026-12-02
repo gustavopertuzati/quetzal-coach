@@ -328,6 +328,25 @@ main { padding: 12px 12px 8px; }
 .cell.risky { background: rgba(245, 158, 11, 0.2); color: #fbbf24; }
 .cell.lose { background: rgba(239, 68, 68, 0.2); color: #f87171; }
 .cell.na { background: var(--card2); color: var(--muted); }
+.cell.danger { box-shadow: inset 0 0 0 1px rgba(239, 68, 68, 0.65); }
+.cell .spd { display: block; font-size: 9px; line-height: 1; margin-top: 2px; font-weight: 900; }
+.cell .spd.up { color: #4ade80; }
+.cell .spd.down { color: #f87171; }
+.cell .spd.tie { color: var(--muted); }
+.th-speed { font-size: 9px; color: var(--muted); white-space: nowrap; }
+.danger-pill { color: #f87171; border-color: rgba(239, 68, 68, 0.4); background: rgba(239, 68, 68, 0.08); }
+.danger-note { color: #f87171; font-size: 12px; margin-top: 8px; }
+
+.speed-board { margin-bottom: 12px; }
+.speed-opp { padding: 8px 0; border-top: 1px solid var(--line); }
+.speed-opp:first-of-type { border-top: 0; }
+.speed-opp-head { font-size: 13px; display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.speed-opp-head small { color: var(--muted); font-size: 10px; }
+.speed-list { margin: 6px 0 0; padding: 0; }
+.speed-chip { padding: 5px 9px; font-size: 11px; }
+.speed-chip.faster { border-color: rgba(34, 197, 94, 0.4); color: #4ade80; background: rgba(34, 197, 94, 0.07); }
+.speed-chip small { color: var(--muted); font-size: 9px; }
+.speed-none { color: var(--muted); font-size: 11px; }
 
 .modal {
   position: fixed; inset: 0; z-index: 50;

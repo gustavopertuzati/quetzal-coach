@@ -1585,6 +1585,7 @@ function matchupTeamPayload(p, levelOverride) {
     ability: p.ability,
     item: p.item,
     moves: (p.moves || []).filter(Boolean),
+    stats: p.stats || undefined,
   };
 }
 
@@ -1763,6 +1764,7 @@ async function runMatchup() {
     const win = cells.filter(c => c.verdict === 'win').length;
     const lose = cells.filter(c => c.verdict === 'lose').length;
     const risky = cells.filter(c => c.verdict === 'risky').length;
+    const danger = cells.filter(c => c.danger).length;
     let bestRow = null, bestScore = -999;
     for (const r of data.rows) {
       const score = (r.cells || []).reduce((s, c) => s + (c.verdict === 'win' ? 2 : c.verdict === 'lose' ? -1 : 0), 0);
@@ -1772,14 +1774,17 @@ async function runMatchup() {
       <div class="pill"><b>${win}</b> favorables</div>
       <div class="pill"><b>${risky}</b> risqués</div>
       <div class="pill"><b>${lose}</b> défavorables</div>
+      ${danger ? `<div class="pill danger-pill">⚠ <b>${danger}</b> danger${danger > 1 ? 's' : ''} de vitesse</div>` : ''}
       <div class="pill">Niveaux : <b>${auto ? 'auto ' + trainerLevel : 'fiche'}</b></div>
       ${bestRow ? `<div class="pill">Lead conseillé : <b>${esc(bestRow.mine.species)}</b></div>` : ''}`;
+
+    renderSpeedBoard(data);
 
     const cols = data.rows[0] ? data.rows[0].cells.length : 0;
     let html = '<table class="grid-table"><thead><tr><th>Moi / Eux</th>';
     for (let i = 0; i < cols; i++) {
       const c = data.rows[0].cells[i];
-      html += `<th>${c.opp ? sprite(c.opp.species, 'xs') : ''}<br>${esc(c.opp ? c.opp.species : '?')}<br><span style="font-weight:400">Nv.${esc(c.opp ? c.opp.level : '?')}</span></th>`;
+      html += `<th>${c.opp ? sprite(c.opp.species, 'xs') : ''}<br>${esc(c.opp ? c.opp.species : '?')}<br><span style="font-weight:400">Nv.${esc(c.opp ? c.opp.level : '?')}</span>${c.opp && c.opp.spe != null ? `<br><span class="th-speed">Vit. ${esc(c.opp.spe)}${c.opp.baseSpe != null ? ' · base ' + esc(c.opp.baseSpe) : ''}</span>` : ''}</th>`;
     }
     html += '</tr></thead><tbody>';
     for (const r of data.rows) {
@@ -1787,7 +1792,14 @@ async function runMatchup() {
       for (const c of r.cells) {
         if (c.error) { html += '<td><div class="cell na">?</div></td>'; continue; }
         const label = c.verdict === 'win' ? 'W' : c.verdict === 'lose' ? 'L' : '?';
-        html += `<td><button class="cell ${c.verdict}" data-cell="${esc(JSON.stringify({ mine: r.mine, cell: c }))}">${label}</button></td>`;
+        const spd = c.speed === 'faster'
+          ? '<span class="spd up" title="Tu es plus rapide">▲</span>'
+          : c.speed === 'slower'
+            ? '<span class="spd down" title="Adversaire plus rapide">▼</span>'
+            : '<span class="spd tie" title="Vitesse égale">=</span>';
+        const cls = `cell ${c.verdict}${c.danger ? ' danger' : ''}`;
+        const title = c.danger ? 'Plus rapide et peut OHKO' : (c.speed === 'faster' ? 'Tu es plus rapide' : c.speed === 'slower' ? 'Adversaire plus rapide' : 'Vitesse égale');
+        html += `<td><button class="${cls}" title="${esc(title)}" data-cell="${esc(JSON.stringify({ mine: r.mine, cell: c }))}">${label}${spd}</button></td>`;
       }
       html += '</tr>';
     }
@@ -1802,6 +1814,51 @@ async function runMatchup() {
   }
 }
 
+function renderSpeedBoard(data) {
+  const board = $('#matchupSpeeds');
+  if (!board) return;
+  const cells = (data.rows[0] && data.rows[0].cells) || [];
+  if (!cells.length) { board.innerHTML = ''; return; }
+
+  const parties = [];
+  for (const s of state.saves || []) {
+    for (const m of (s.party || [])) {
+      const spe = m.stats && Number(m.stats.spe);
+      if (!Number.isFinite(spe)) continue;
+      parties.push({
+        owner: s.trainerName || s.label || ('J' + s.player),
+        name: m.nickname || m.species,
+        species: m.species,
+        level: m.level,
+        spe,
+      });
+    }
+  }
+  if (!parties.length) {
+    for (const m of activeMatchupTeam()) {
+      const spe = m.stats && Number(m.stats.spe);
+      if (Number.isFinite(spe)) parties.push({ owner: 'Test', name: monLabel(m), species: m.species, level: m.level, spe });
+    }
+  }
+
+  let html = `<div class="card speed-board">
+    <div class="section-head"><h2 style="font-size:15px">Qui est plus rapide ?</h2></div>
+    <p class="hint" style="margin-top:0">Vitesses dresseur estimées avec les stats de base Pokédex (31 IV / 0 EV / nature neutre). Tes vitesses viennent des sauvegardes.</p>`;
+  for (const c of cells) {
+    const opp = c.opp;
+    if (!opp || opp.spe == null) continue;
+    const faster = parties.filter(p => p.spe > opp.spe).sort((a, b) => b.spe - a.spe);
+    html += `<div class="speed-opp">
+      <div class="speed-opp-head">${sprite(opp.species, 'xs')}<b>${esc(opp.species)}</b> · Nv.${esc(opp.level)} · <b>Vit. ${esc(opp.spe)}</b>${opp.baseSpe != null ? ` <small>(base ${esc(opp.baseSpe)})</small>` : ''}</div>
+      <div class="chips speed-list">${faster.length
+        ? faster.map(p => `<span class="chip speed-chip faster">${esc(p.name)} <b>${esc(p.spe)}</b> <small>${esc(p.owner)}</small></span>`).join('')
+        : '<span class="speed-none">Aucun Pokémon de vos équipes n’est plus rapide.</span>'}</div>
+    </div>`;
+  }
+  html += '</div>';
+  board.innerHTML = html;
+}
+
 function showCell(mine, c) {
   const verdictLabel = c.verdict === 'win' ? 'Favorable' : c.verdict === 'lose' ? 'Défavorable' : 'Risqué';
   openModal('Détail du matchup', `
@@ -1812,8 +1869,9 @@ function showCell(mine, c) {
       <div style="margin-top:10px;font-size:14px">
         <div>Mon meilleur : ${c.myBest ? typeChip(c.myBest.type) + ' ' : ''}<b>${c.myBest ? esc(c.myBest.move) : '—'}</b>${c.myBest ? ' — ' + (c.myBest.pct >= 100 ? 'KO' : c.myBest.pct + '%') : ''}</div>
         <div>Son meilleur${c.theirBestEstimated ? ' (estimé)' : ''} : ${c.theirBest ? typeChip(c.theirBest.type) + ' ' : ''}<b>${c.theirBest ? esc(c.theirBest.move) : '—'}</b>${c.theirBest ? ' — ' + (c.theirBest.pct >= 100 ? 'KO' : c.theirBest.pct + '%') : ''}</div>
-        <div style="color:var(--muted);font-size:12px;margin-top:6px">Vitesse : ${c.mySpe} vs ${c.theirSpe}</div>
+        <div style="color:var(--muted);font-size:12px;margin-top:6px">Vitesse : <b>${esc(c.mySpe)}</b> toi vs <b>${esc(c.theirSpe)}</b> ${esc(c.opp.species)}${c.opp.baseSpe != null ? ' (base ' + esc(c.opp.baseSpe) + ')' : ''} · ${c.speed === 'faster' ? 'tu es plus rapide' : c.speed === 'slower' ? 'adversaire plus rapide' : 'vitesse égale'}</div>
       </div>
+      ${c.danger ? `<div class="danger-note">⚠ ${esc(c.opp.species)} est plus rapide et peut OHKO avec ${c.theirBest ? esc(c.theirBest.move) : 'son attaque'}.</div>` : ''}
       ${c.note ? `<div style="color:var(--orange);font-size:12px;margin-top:8px">⚠ ${esc(c.note)}</div>` : ''}
       <div class="badge ${c.verdict === 'win' ? 'green' : ''}" style="margin-top:10px;display:inline-block">${verdictLabel}</div>
     </div>`);
