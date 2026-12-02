@@ -259,6 +259,14 @@ function actualSpeed(raw, poke) {
   return Number.isFinite(s) && s > 0 ? s : (poke ? poke.stats.spe : 0);
 }
 
+function megaFormFor(tp, trainer) {
+  const gym = (guide.gyms || []).find(g => g.trainerId === trainer.id);
+  if (!gym || !Array.isArray(gym.team)) return null;
+  const base = String(tp.speciesCalc || tp.species || '').toLowerCase();
+  if (!base) return null;
+  return gym.team.find(n => /^mega\s/i.test(n) && String(n).toLowerCase().includes(base) && pokedex.get(n)) || null;
+}
+
 function buildMatchupRows(trainer, myTeam, scaleLevel) {
   const mine = (myTeam || []).slice(0, 6).map(p => ({ raw: p, poke: buildPokemon(p) }));
   const rows = [];
@@ -268,11 +276,13 @@ function buildMatchupRows(trainer, myTeam, scaleLevel) {
     for (const tp of trainer.team) {
       const level = scaleLevel || tp.level || 50;
       const dexName = tp.speciesCalc || tp.species;
-      const formName = tp.species || dexName;
+      const mega = megaFormFor(tp, trainer);
+      const formName = mega || tp.species || dexName;
+      const displayName = mega || tp.species;
       const pd = pokedex.get(formName) || pokedex.get(dexName);
       const baseStats = pokedex.baseStats(formName) || pokedex.baseStats(dexName);
       const opp = buildPokemon({ species: dexName, level, ability: tp.ability, item: tp.item, moves: tp.moves, baseStats });
-      if (!opp) { cells.push({ opp: { species: tp.species, level, spe: null, baseSpe: pd ? pd.spe : null }, error: 'espece non reconnue' }); continue; }
+      if (!opp) { cells.push({ opp: { species: displayName, level, spe: null, baseSpe: pd ? pd.spe : null }, error: 'espece non reconnue' }); continue; }
       const myBest = bestHit(me.poke, opp, me.raw.moves);
       const enemy = enemyMovesFor(tp, level);
       const theirBest = bestHit(opp, me.poke, enemy.moves);
@@ -287,8 +297,8 @@ function buildMatchupRows(trainer, myTeam, scaleLevel) {
       const danger = theirSpe > mySpe && !!theirBest && theirBest.pct >= 100;
       cells.push({
         opp: {
-          species: tp.species, level, types: opp.types, ability: tp.ability, item: tp.item, moves: tp.moves,
-          spe: theirSpe, baseSpe: pd ? pd.spe : null,
+          species: displayName, level, types: opp.types, ability: tp.ability, item: tp.item, moves: tp.moves,
+          spe: theirSpe, baseSpe: pd ? pd.spe : null, mega: !!mega,
         },
         myBest, theirBest, mySpe, theirSpe, speed, danger, verdict, note,
         theirBestEstimated: enemy.estimated,
@@ -309,7 +319,8 @@ function bestTeamPicks(trainer, pool, scaleLevel) {
     const level = scaleLevel || tp.level || 50;
     const enemy = enemyMovesFor(tp, level);
     const dexName = tp.speciesCalc || tp.species;
-    const formName = tp.species || dexName;
+    const mega = megaFormFor(tp, trainer);
+    const formName = mega || tp.species || dexName;
     const baseStats = pokedex.baseStats(formName) || pokedex.baseStats(dexName);
     return {
       level,
